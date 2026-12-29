@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DSİ Makine Saati</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{color-scheme:light dark;--bg:#eef3f6;--kart:#fff;--yazi:#10273a;--cizgi:#a9bccb;--mavi:#075985;--sari:#f2b705}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1b26;--kart:#152838;--yazi:#e8f0f5;--cizgi:#3d586d}}
+*{box-sizing:border-box}
+body{margin:0;font-family:Barlow,system-ui,sans-serif;background:var(--bg);color:var(--yazi);font-size:18px}
+header{background:var(--mavi);color:#fff;padding:16px;border-bottom:6px solid var(--sari);font-size:22px;font-weight:700}
+main{max-width:520px;margin:auto;padding:16px}
+label{display:block;font-weight:600;margin:14px 0 4px}
+input,select,textarea,button{width:100%;font:inherit;padding:12px;border-radius:6px;border:1px solid var(--cizgi);background:var(--kart);color:var(--yazi)}
+#saat{font-size:40px;font-weight:700;text-align:center}
+button{margin-top:18px;background:var(--sari);color:#10273a;border:0;font-weight:700}
+button:disabled{opacity:.5}
+.kayit{background:var(--kart);padding:12px;margin-top:8px;border-left:5px solid var(--mavi)}
+#mesaj{font-weight:600;min-height:1.4em}
+</style>
+</head>
+<body>
+<header>DSİ Makine Saati</header>
+<main>
+  <p id="mesaj" role="status"></p>
+  <div id="bekleyen"></div>
+
+  <section id="giris">
+    <label for="pin">PIN kodunuz</label>
+    <input id="pin" type="password" inputmode="numeric" autocomplete="off">
+    <button id="girisBtn">Giriş yap</button>
+  </section>
+
+  <section id="form" hidden>
+    <p id="kim"></p>
+    <label for="tarih">Tarih</label><input id="tarih" type="date">
+    <label for="makine">Makine</label><select id="makine"></select>
+    <label for="saat">Bugünkü çalışma saati</label><input id="saat" type="number" min="0" max="24" step="0.5" inputmode="decimal">
+    <label for="sayac">Sayaç değeri (isteğe bağlı)</label><input id="sayac" type="number" min="0" inputmode="decimal">
+    <label for="not">Açıklama (arıza, yer vb.)</label><textarea id="not" rows="2" maxlength="300"></textarea>
+    <button id="gonder">Kaydı gönder</button>
+  </section>
+
+  <section id="yonetici" hidden>
+    <label for="rTarih">Rapor tarihi</label><input id="rTarih" type="date">
+    <button id="rBtn">Raporu göster</button>
+    <div id="liste"></div>
+  </section>
+</main>
+<script>
+const API = 'https://script.google.com/macros/s/AKfycbyocQ5FmnN_zRDXLvE9_jeibi38x8YVhFMK2tAAPMPeGFtQRYrrW3m8eNSUSkN5Y2I/exec';
+const $ = id => document.getElementById(id);
+let pin = '';
+const mesaj = t => $('mesaj').textContent = t;
+const oku = (k, y) => { try { return JSON.parse(localStorage.getItem(k)) ?? y; } catch (e) { return y; } };
+const yaz = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+const bugun = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+
+async function api(islem, ...args) {
+  let c;
+  try {
+    const r = await fetch(API, { method: 'POST', body: JSON.stringify({ islem, args }), signal: AbortSignal.timeout(30000) });
+    c = await r.json();
+  } catch (e) {
+    throw Object.assign(new Error('Sunucuya ulaşılamadı.'), { baglanti: true });
+  }
+  if (!c.ok) throw new Error(c.hata);
+  return c.sonuc;
+}
+
+function ac(r) {
+  $('giris').hidden = true;
+  $('form').hidden = false;
+  $('yonetici').hidden = !r.admin;
+  $('kim').textContent = 'Hoş geldiniz, ' + r.ad;
+  $('tarih').value = $('rTarih').value = $('tarih').max = bugun();
+  $('makine').replaceChildren(new Option('Makine seçin', ''), ...r.makineler.map(m => new Option(m.no + ' ' + m.ad, m.no)));
+}
+
+$('girisBtn').onclick = async () => {
+  pin = $('pin').value.trim();
+  mesaj('Bekleyin…');
+  $('girisBtn').disabled = true;
+  try {
+    const r = await api('giris', pin);
+    yaz('oturum', { pin, r });
+    ac(r);
+    mesaj('');
+    esitle();
+  } catch (e) {
+    mesaj(e.message);
+  }
+  $('girisBtn').disabled = false;
+};
+
+function kart(hedef, metin) {
+  const d = document.createElement('div');
+  d.className = 'kayit';
+  d.textContent = metin;
+  $(hedef).append(d);
+  return d;
+}
+
+function goster() {
+  $('bekleyen').replaceChildren();
+  oku('kuyruk', []).forEach(k => {
+    const d = kart('bekleyen', 'Gönderilmeyi bekliyor: ' + k.v.tarih + ', ' + k.v.makine + ', ' + k.v.saat + ' saat. ' + (k.hata || ''));
+    if (k.hata) {
+      const b = document.createElement('button');
+      b.textContent = 'Bu kaydı sil';
+      b.onclick = () => { yaz('kuyruk', oku('kuyruk', []).filter(x => x.id !== k.id)); goster(); };
+      d.append(b);
+    }
+  });
+}
+
+let gonderiliyor = false;
+async function esitle() {
+  if (gonderiliyor) return;
+  gonderiliyor = true;
+  for (const k of oku('kuyruk', [])) {
+    try {
+      await api('kaydet', k.pin, k.v);
+      yaz('kuyruk', oku('kuyruk', []).filter(x => x.id !== k.id));
+      mesaj('Kayıt gönderildi.');
+    } catch (e) {
+      if (e.baglanti) break;
+      yaz('kuyruk', oku('kuyruk', []).map(x => x.id === k.id ? { ...x, hata: e.message } : x));
+    }
+    goster();
+  }
+  gonderiliyor = false;
+  goster();
+}
+
+$('gonder').onclick = () => {
+  const v = {};
+  ['tarih', 'makine', 'saat', 'sayac', 'not'].forEach(k => v[k] = $(k).value);
+  if (!v.makine || v.saat === '' || v.saat < 0 || v.saat > 24 || !v.tarih || v.tarih > bugun()) {
+    mesaj('Makine, tarih ve 0-24 arası saat girin.');
+    return scrollTo(0, 0);
+  }
+  try {
+    const kalan = oku('kuyruk', []).filter(x => !(x.pin === pin && x.v.tarih === v.tarih && x.v.makine === v.makine));
+    yaz('kuyruk', [...kalan, { id: Date.now(), pin, v }]);
+  } catch (e) {
+    return mesaj('Kayıt telefona yazılamadı.');
+  }
+  $('saat').value = $('sayac').value = $('not').value = '';
+  mesaj('Kayıt telefona alındı.');
+  goster();
+  scrollTo(0, 0);
+  esitle();
+};
+
+$('rBtn').onclick = async () => {
+  $('liste').replaceChildren();
+  try {
+    const r = await api('rapor', pin, $('rTarih').value);
+    r.kayitlar.forEach(k => kart('liste', [k.makine, k.operator, k.saat + ' saat', k.sayac && 'sayaç ' + k.sayac, k.not].filter(Boolean).join(', ')));
+    if (!r.kayitlar.length) kart('liste', 'Bu tarihte kayıt yok.');
+    kart('liste', 'Kayıt girilmeyen makineler: ' + (r.eksik.join(', ') || 'yok'));
+  } catch (e) {
+    kart('liste', e.message);
+  }
+};
+
+const oturum = oku('oturum', null);
+if (oturum) {
+  pin = oturum.pin;
+  ac(oturum.r);
+  api('giris', pin).then(r => { yaz('oturum', { pin, r }); const s = $('makine').value, t = $('tarih').value; ac(r); $('makine').value = s; $('tarih').value = t; }).catch(() => {});
+}
+goster();
+esitle();
+addEventListener('online', esitle);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) esitle(); });
+setInterval(esitle, 60000);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
